@@ -1,6 +1,6 @@
 {
   "name": "VZ Tour — Eksplorasi Tempat Wisata & Kepariwisatan",
-  "description": "Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, agregator tiket perjalanan, dasbor analitik real-time, dan manajemen peran pengguna.",
+  "description": "Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, agregator tiket perjalanan, serta dasbor analitik dan RBAC.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

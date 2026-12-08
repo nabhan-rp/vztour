@@ -37,9 +37,9 @@ export const viewport: Viewport = {
 
 export const metadata: Metadata = {
   metadataBase: new URL(baseUrl),
-  title: 'VZ Tour — Eksplorasi Tempat Wisata & Kepariwisatan Nasional–Internasional',
+  title: 'VZ Tour — Eksplorasi Tempat Wisata & Kepariwisatan',
   description:
-    'Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, dan agregator pemesanan tiket.',
+    'Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, agregator tiket perjalanan, serta dasbor analitik dan RBAC.',
   applicationName: 'VZ Tour',
   keywords: [
     'VZ Tour',
@@ -68,7 +68,7 @@ export const metadata: Metadata = {
     siteName: 'VZ Tour (tour.vz.gay)',
     title: 'VZ Tour — Eksplorasi Tempat Wisata & Kepariwisatan',
     description:
-      'Panduan destinasi alam, budaya, kota, blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, dan agregator tiket di ekosistem vz.gay.',
+      'Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, agregator tiket perjalanan, serta dasbor analitik dan RBAC.',
     images: [
       {
         url: '/images/hero-bromo.jpg',
@@ -82,7 +82,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'VZ Tour — Eksplorasi Tempat Wisata & Kepariwisatan',
     description:
-      'Portal eksplorasi tempat wisata nasional–internasional di tour.vz.gay dengan peta OpenStreetMap kontributif, blog UGC, warta RSS, dan agregator tiket.',
+      'Portal eksplorasi tempat wisata nasional hingga internasional di tour.vz.gay: blog perjalanan UGC, peta OpenStreetMap kontributif, warta RSS wisata, agregator tiket perjalanan, serta dasbor analitik dan RBAC.',
     images: ['/images/hero-bromo.jpg'],
   },
   appleWebApp: {

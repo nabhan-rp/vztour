@@ -11,6 +11,8 @@ interface OsmLeafletCanvasProps {
   selectedZoom: number;
   pickedPoint: [number, number] | null;
   onMapClick: (lat: number, lng: number) => void;
+  routeGeometry?: Array<[number, number]>;
+  originPoint?: [number, number] | null;
 }
 
 function createPinIcon(color: string, ringColor: string) {
@@ -29,6 +31,8 @@ export default function OsmLeafletCanvas({
   selectedZoom,
   pickedPoint,
   onMapClick,
+  routeGeometry,
+  originPoint,
 }: OsmLeafletCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -82,6 +86,31 @@ export default function OsmLeafletCanvas({
     const curatedIcon = createPinIcon('#2563eb', '#ffffff');
     const communityIcon = createPinIcon('#14b8a6', '#ffffff');
     const draftIcon = createPinIcon('#f59e0b', '#ffffff');
+    const originIcon = createPinIcon('#10b981', '#ffffff');
+
+    // Draw OSRM navigation polyline when active in PWA mode
+    if (routeGeometry && routeGeometry.length >= 2) {
+      const outerLine = L.polyline(routeGeometry, {
+        color: '#1d4ed8',
+        weight: 7,
+        opacity: 0.45,
+      });
+      const innerLine = L.polyline(routeGeometry, {
+        color: '#00f5d4',
+        weight: 4,
+        opacity: 0.95,
+      });
+      outerLine.addTo(group);
+      innerLine.addTo(group);
+    }
+
+    if (originPoint) {
+      const originMarker = L.marker(originPoint, { icon: originIcon });
+      originMarker.bindPopup(
+        `Titik Keberangkatan (PWA OSRM): ${originPoint[0].toFixed(4)}, ${originPoint[1].toFixed(4)}`
+      );
+      originMarker.addTo(group);
+    }
 
     for (const dest of destinations) {
       const marker = L.marker([dest.lat, dest.lng], { icon: curatedIcon });
@@ -126,7 +155,7 @@ export default function OsmLeafletCanvas({
       draftMarker.bindPopup(`Titik dipilih: ${pickedPoint[0].toFixed(5)}, ${pickedPoint[1].toFixed(5)}`);
       draftMarker.addTo(group);
     }
-  }, [destinations, contributions, pickedPoint]);
+  }, [destinations, contributions, pickedPoint, routeGeometry, originPoint]);
 
   return (
     <div

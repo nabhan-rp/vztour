@@ -171,3 +171,107 @@ export interface AnalyticsSnapshot {
   }>;
   recentEvents: AnalyticsEvent[];
 }
+
+export type AiModelProvider = 'workers-ai' | 'gemini-server';
+
+export interface AiSearchModelOption {
+  id: string;
+  label: string;
+  provider: AiModelProvider;
+  badgeId: string;
+  badgeEn: string;
+  isDefault?: boolean;
+}
+
+export interface AiSearchResponsePayload {
+  ok: boolean;
+  query: string;
+  modelId: string;
+  modelLabel: string;
+  provider: AiModelProvider;
+  executionMode: 'workers-ai-binding' | 'workers-ai-rest' | 'gemini-server-sdk' | 'edge-synthesized';
+  cached: boolean;
+  answer: string;
+  highlights: string[];
+  relatedDestinations: Array<{
+    id: string;
+    name: string;
+    region: string;
+    country: string;
+    category: DestinationCategory;
+  }>;
+  ecoTip: string;
+  generatedAt: string;
+}
+
+export interface PwaCarbonAndWeatherMetrics {
+  fetchedAt: string;
+  locationLabel: string;
+  lat: number;
+  lng: number;
+  weather: {
+    temperatureC: number;
+    humidityPct: number;
+    windSpeedKmh: number;
+    weatherCode: number;
+    conditionId: string;
+    conditionEn: string;
+  };
+  airQuality: {
+    co2Ppm: number;
+    coUgM3: number;
+    pm25: number;
+    pm10: number;
+    usAqi: number;
+    europeanAqi: number;
+    aqiCategory: 'good' | 'moderate' | 'unhealthy_sensitive' | 'unhealthy' | 'very_unhealthy' | 'hazardous';
+    aqiLabelId: string;
+    aqiLabelEn: string;
+  };
+  gridIntensity: {
+    gridName: string;
+    gco2PerKwh: number;
+    kgCo2PerKwh: number;
+    sourceNote: string;
+  };
+  sources: string[];
+}
+
+export interface PwaNavigationStep {
+  instruction: string;
+  distanceMeters: number;
+  durationSeconds: number;
+}
+
+export interface PwaRouteAndTrafficMetrics {
+  originLabel: string;
+  destinationLabel: string;
+  originCoords: [number, number];
+  destinationCoords: [number, number];
+  distanceKm: number;
+  durationMinutes: number;
+  avgSpeedKmh: number;
+  routingMode: 'osrm-road' | 'multimodal-corridor';
+  trafficLevel: 'lancar' | 'sedang' | 'padat';
+  congestionPct: number;
+  trafficLabelId: string;
+  trafficLabelEn: string;
+  crowdFactorNoteId: string;
+  crowdFactorNoteEn: string;
+  geometryCoords: Array<[number, number]>;
+  steps: PwaNavigationStep[];
+  routeEmissionsKg: {
+    trainKAI: number;
+    busRedbus: number;
+    carPrivate: number;
+    flightEconomy: number;
+  };
+}
+
+export interface PwaMapTelemetryPayload {
+  ok: boolean;
+  cached: boolean;
+  environment: PwaCarbonAndWeatherMetrics;
+  navigation: PwaRouteAndTrafficMetrics | null;
+}
+

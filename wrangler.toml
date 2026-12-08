@@ -76,6 +76,11 @@ OSM_CONTRIBUTE_MODE = "production"
 R2_PUBLIC_CDN_BASE_URL = ""
 COMPANY_NAME = "PT Galeri Langkah Bahagia Yuwana"
 COMPANY_BRAND = "galbay"
+WORKERS_AI_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast"
+
+# Cloudflare Workers AI Binding (Termasuk di Workers Paid — Kuota Gratis Neuron Harian, pola search.vz.gay & journal.vz.gay)
+[ai]
+binding = "AI"
 
 # ==============================================================================
 # Cloudflare D1 Modular 3-Shard Architecture (3 x 10 GB = 30 GB Capacity, APAC)

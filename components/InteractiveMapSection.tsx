@@ -1,9 +1,33 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { CheckCircle2, ExternalLink, ImagePlus, MapPin, PlusCircle, Search, Send, Trash2 } from 'lucide-react';
-import type { Destination, DestinationCategory, Locale, OsmContribution } from '@/lib/types';
+import {
+  Activity,
+  CheckCircle2,
+  CloudSun,
+  Crosshair,
+  ExternalLink,
+  ImagePlus,
+  Leaf,
+  MapPin,
+  Navigation,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  Send,
+  Trash2,
+  Wind,
+  Zap,
+} from 'lucide-react';
+import type {
+  Destination,
+  DestinationCategory,
+  Locale,
+  OsmContribution,
+  PwaMapTelemetryPayload,
+} from '@/lib/types';
+import { usePWAInstall } from './PWAInstallButton';
 
 const OsmLeafletCanvas = dynamic(() => import('./OsmLeafletCanvas'), {
   ssr: false,
@@ -22,6 +46,23 @@ interface NominatimPlace {
   osmClass: string;
   osmType: string;
 }
+
+interface OriginPreset {
+  id: string;
+  label: string;
+  lat: number;
+  lng: number;
+}
+
+const ORIGIN_PRESETS: OriginPreset[] = [
+  { id: 'origin-surabaya', label: 'Surabaya (Stasiun Gubeng)', lat: -7.2654, lng: 112.7519 },
+  { id: 'origin-jakarta', label: 'Jakarta Pusat (Stasiun Gambir)', lat: -6.1767, lng: 106.8306 },
+  { id: 'origin-yogya', label: 'Yogyakarta (Malioboro / Tugu)', lat: -7.7893, lng: 110.3631 },
+  { id: 'origin-malang', label: 'Kota Malang (Stasiun Malang)', lat: -7.9772, lng: 112.637 },
+  { id: 'origin-medan', label: 'Medan (Sumatera Utara)', lat: 3.5952, lng: 98.6722 },
+  { id: 'origin-osaka', label: 'Osaka Station (Kansai, Jepang)', lat: 34.7025, lng: 135.4959 },
+  { id: 'origin-zurich', label: 'Zürich HB (Swiss)', lat: 47.3779, lng: 8.5403 },
+];
 
 interface InteractiveMapSectionProps {
   locale: Locale;
@@ -53,15 +94,27 @@ export function InteractiveMapSection({
   defaultContributorName = '',
   authToken = null,
 }: InteractiveMapSectionProps) {
-  const initialDest = destinations.find((d) => d.id === initialFocusDestinationId);
+  const { isPwaActive } = usePWAInstall();
+  const isId = locale === 'id';
+
+  const initialDest = destinations.find((d) => d.id === initialFocusDestinationId) ?? destinations[0];
 
   const [center, setCenter] = useState<[number, number]>(
     initialDest ? [initialDest.lat, initialDest.lng] : [-2.5489, 118.0149]
   );
-  const [zoom, setZoom] = useState<number>(initialDest ? 12 : 5);
+  const [zoom, setZoom] = useState<number>(initialDest ? 10 : 5);
   const [pickedPoint, setPickedPoint] = useState<[number, number] | null>(
     initialDest ? [initialDest.lat, initialDest.lng] : null
   );
+
+  // PWA-Exclusive Navigation, Traffic, Weather & VZ Green Carbon State
+  const [originPresetId, setOriginPresetId] = useState<string>(ORIGIN_PRESETS[0].id);
+  const [customOriginCoords, setCustomOriginCoords] = useState<[number, number] | null>(null);
+  const [customOriginLabel, setCustomOriginLabel] = useState<string>('');
+  const [targetDestId, setTargetDestId] = useState<string>(initialDest?.id ?? 'dest-bromo');
+  const [pwaTelemetry, setPwaTelemetry] = useState<PwaMapTelemetryPayload | null>(null);
+  const [loadingTelemetry, setLoadingTelemetry] = useState<boolean>(false);
+  const [showRouteSteps, setShowRouteSteps] = useState<boolean>(false);
 
   // Nominatim Search State
   const [searchQuery, setSearchQuery] = useState('');
@@ -83,6 +136,111 @@ export function InteractiveMapSection({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [lastSubmitted, setLastSubmitted] = useState<OsmContribution | null>(null);
+
+  const loadPwaTelemetry = useCallback(
+    async (
+      oLat: number,
+      oLng: number,
+      oLabel: string,
+      dLat: number,
+      dLng: number,
+      dLabel: string,
+      dCountry: string
+    ) => {
+      setLoadingTelemetry(true);
+      try {
+        const params = new URLSearchParams({
+          lat: String(dLat),
+          lng: String(dLng),
+          label: dLabel,
+          country: dCountry,
+          originLat: String(oLat),
+          originLng: String(oLng),
+          originLabel: oLabel,
+          destLat: String(dLat),
+          destLng: String(dLng),
+          destLabel: dLabel,
+        });
+        const res = await fetch(`/api/map/pwa-telemetry?${params.toString()}`);
+        const json = (await res.json()) as PwaMapTelemetryPayload;
+        if (res.ok && json.ok) {
+          setPwaTelemetry(json);
+        }
+      } catch {
+        // ignore offline telemetry fetch error
+      } finally {
+        setLoadingTelemetry(false);
+      }
+    },
+    []
+  );
+
+  // Automatically fetch PWA telemetry when running inside PWA mode
+  useEffect(() => {
+    if (!isPwaActive) return;
+
+    const targetDest =
+      destinations.find((d) => d.id === targetDestId) ?? destinations[0];
+    if (!targetDest) return;
+
+    const presetOrigin =
+      ORIGIN_PRESETS.find((o) => o.id === originPresetId) ?? ORIGIN_PRESETS[0];
+    const oLat = customOriginCoords ? customOriginCoords[0] : presetOrigin.lat;
+    const oLng = customOriginCoords ? customOriginCoords[1] : presetOrigin.lng;
+    const oLabel = customOriginLabel || presetOrigin.label;
+
+    let active = true;
+    const params = new URLSearchParams({
+      lat: String(targetDest.lat),
+      lng: String(targetDest.lng),
+      label: `${targetDest.name} (${targetDest.region})`,
+      country: targetDest.country,
+      originLat: String(oLat),
+      originLng: String(oLng),
+      originLabel: oLabel,
+      destLat: String(targetDest.lat),
+      destLng: String(targetDest.lng),
+      destLabel: `${targetDest.name} (${targetDest.region})`,
+    });
+
+    fetch(`/api/map/pwa-telemetry?${params.toString()}`)
+      .then((r) => r.json())
+      .then((json: PwaMapTelemetryPayload) => {
+        if (active && json.ok) {
+          setPwaTelemetry(json);
+        }
+      })
+      .catch(() => undefined);
+
+    return () => {
+      active = false;
+    };
+  }, [
+    isPwaActive,
+    targetDestId,
+    originPresetId,
+    customOriginCoords,
+    customOriginLabel,
+    destinations,
+  ]);
+
+  const handleUseMyGpsOrigin = () => {
+    if (!('geolocation' in navigator)) return;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(5));
+        const lng = Number(pos.coords.longitude.toFixed(5));
+        setCustomOriginCoords([lat, lng]);
+        setCustomOriginLabel(isId ? `Lokasi GPS Saya (${lat.toFixed(3)}, ${lng.toFixed(3)})` : `My GPS (${lat.toFixed(3)}, ${lng.toFixed(3)})`);
+      },
+      () => {
+        // If geolocation permission denied in sandbox, use Jakarta Gambir preset
+        setCustomOriginCoords([-6.1767, 106.8306]);
+        setCustomOriginLabel('Lokasi GPS (Jakarta Pusat)');
+      },
+      { timeout: 4000 }
+    );
+  };
 
   const handleSearchOsm = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,6 +267,22 @@ export function InteractiveMapSection({
       setName(place.displayName.split(',')[0].trim());
     }
     setSearchResults([]);
+    if (isPwaActive) {
+      const presetOrigin =
+        ORIGIN_PRESETS.find((o) => o.id === originPresetId) ?? ORIGIN_PRESETS[0];
+      const oLat = customOriginCoords ? customOriginCoords[0] : presetOrigin.lat;
+      const oLng = customOriginCoords ? customOriginCoords[1] : presetOrigin.lng;
+      const oLabel = customOriginLabel || presetOrigin.label;
+      loadPwaTelemetry(
+        oLat,
+        oLng,
+        oLabel,
+        place.lat,
+        place.lng,
+        place.displayName.split(',').slice(0, 2).join(',').trim(),
+        'Indonesia'
+      );
+    }
   };
 
   const handleMapClick = (lat: number, lng: number) => {
@@ -203,17 +377,27 @@ export function InteractiveMapSection({
     setPhotoUrl('');
   };
 
+  const activeRouteGeometry =
+    isPwaActive && pwaTelemetry?.navigation?.geometryCoords
+      ? pwaTelemetry.navigation.geometryCoords
+      : undefined;
+
+  const activeOriginPoint =
+    isPwaActive && pwaTelemetry?.navigation?.originCoords
+      ? pwaTelemetry.navigation.originCoords
+      : null;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 border-b border-slate-200 pb-5 md:flex-row md:items-end md:justify-between dark:border-[#242936]">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-            {locale === 'id'
+            {isId
               ? 'Peta Wisata OpenStreetMap & Kontribusi Upstream'
               : 'Interactive OpenStreetMap & Upstream Contributions'}
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
-            {locale === 'id'
+            {isId
               ? 'Berbasis peta gratis OpenStreetMap (Leaflet + Nominatim). Setiap lokasi wisata baru yang Anda tambahkan tersimpan di VZ Tour sekaligus diteruskan langsung ke OpenStreetMap Notes API dan siap disunting melalui OSM iD Editor.'
               : 'Powered by free OpenStreetMap (Leaflet + Nominatim). New locations are saved in VZ Tour and pushed directly to OpenStreetMap Notes API plus prefilled OSM iD Editor links.'}
           </p>
@@ -239,8 +423,9 @@ export function InteractiveMapSection({
                 key={d.id}
                 type="button"
                 onClick={() => {
+                  setTargetDestId(d.id);
                   setCenter([d.lat, d.lng]);
-                  setZoom(13);
+                  setZoom(11);
                 }}
                 className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:border-blue-500/50 dark:border-[#242936] dark:bg-[#12151d] dark:text-slate-200 whitespace-nowrap shrink-0"
               >
@@ -250,6 +435,285 @@ export function InteractiveMapSection({
           })}
         </div>
       </div>
+
+      {/* PWA-EXCLUSIVE TELEMETRY & NAVIGATION INSTRUMENT PANEL (Completely hidden when !isPwaActive) */}
+      {isPwaActive && (
+        <section
+          aria-label={isId ? 'Instrumen Navigasi & Telemetri Peta Mode PWA' : 'PWA Map Navigation & Telemetry Instruments'}
+          data-testid="pwa-exclusive-map-panel"
+          className="space-y-4 overflow-hidden rounded-xl border border-slate-200 bg-white p-5 dark:border-[#242936] dark:bg-[#12151d]"
+        >
+          <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 lg:flex-row lg:items-center lg:justify-between dark:border-[#242936]">
+            <div>
+              <p className="font-mono text-xs text-emerald-600 dark:text-emerald-400">
+                Mode Aplikasi PWA Aktif · Telemetri Lapangan Terbuka (OSRM · Open-Meteo · VZ Green)
+              </p>
+              <h2 className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
+                {isId
+                  ? 'Navigasi Rute, Keramaian Lalu Lintas, Cuaca & Metrik Peta Karbon'
+                  : 'Route Navigation, Traffic Congestion, Weather & Carbon Map Metrics'}
+              </h2>
+            </div>
+
+            {/* Route Origin & Destination Selector Controls */}
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
+              <select
+                aria-label={isId ? 'Titik Keberangkatan' : 'Origin Point'}
+                value={originPresetId}
+                onChange={(e) => {
+                  setOriginPresetId(e.target.value);
+                  setCustomOriginCoords(null);
+                  setCustomOriginLabel('');
+                }}
+                className="w-full max-w-full truncate rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none sm:w-auto dark:border-[#2a3142] dark:bg-[#0d1017] dark:text-white"
+              >
+                {ORIGIN_PRESETS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {isId ? 'Asal: ' : 'From: '}
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={handleUseMyGpsOrigin}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:bg-[#0d1017] dark:text-slate-200 dark:hover:bg-[#191f2d] whitespace-nowrap shrink-0"
+              >
+                <Crosshair className="h-3.5 w-3.5 text-blue-500" />
+                {isId ? 'GPS Saya' : 'My GPS'}
+              </button>
+
+              <select
+                aria-label={isId ? 'Tujuan Wisata' : 'Target Destination'}
+                value={targetDestId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setTargetDestId(nextId);
+                  const found = destinations.find((d) => d.id === nextId);
+                  if (found) {
+                    setCenter([found.lat, found.lng]);
+                    setZoom(10);
+                  }
+                }}
+                className="w-full max-w-full truncate rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-blue-500 focus:outline-none sm:w-auto dark:border-[#2a3142] dark:bg-[#0d1017] dark:text-white"
+              >
+                {destinations.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {isId ? 'Tujuan: ' : 'To: '}
+                    {d.name} ({d.region})
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={loadingTelemetry}
+                onClick={() => {
+                  const targetDest =
+                    destinations.find((d) => d.id === targetDestId) ?? destinations[0];
+                  const presetOrigin =
+                    ORIGIN_PRESETS.find((o) => o.id === originPresetId) ?? ORIGIN_PRESETS[0];
+                  if (!targetDest) return;
+                  loadPwaTelemetry(
+                    customOriginCoords ? customOriginCoords[0] : presetOrigin.lat,
+                    customOriginCoords ? customOriginCoords[1] : presetOrigin.lng,
+                    customOriginLabel || presetOrigin.label,
+                    targetDest.lat,
+                    targetDest.lng,
+                    `${targetDest.name} (${targetDest.region})`,
+                    targetDest.country
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingTelemetry ? 'animate-spin' : ''}`} />
+                {loadingTelemetry ? (isId ? 'Memuat...' : 'Loading...') : isId ? 'Segarkan Rute' : 'Refresh Route'}
+              </button>
+            </div>
+          </div>
+
+          {pwaTelemetry && (
+            <div className="space-y-4">
+              {/* 4-Column Tabular Telemetry Grid */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                {/* 1. OSRM Navigation */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-[#242936] dark:bg-[#0d1017]">
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Navigation className="h-3.5 w-3.5 text-blue-500" />
+                      {isId ? 'Navigasi Rute OSRM' : 'OSRM Navigation'}
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      {pwaTelemetry.navigation?.routingMode === 'osrm-road' ? 'OSRM v1' : 'Koridor'}
+                    </span>
+                  </div>
+                  <p className="mt-2 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                    {pwaTelemetry.navigation
+                      ? `${pwaTelemetry.navigation.distanceKm} km · ${pwaTelemetry.navigation.durationMinutes} mnt`
+                      : '—'}
+                  </p>
+                  <p className="mt-1 truncate text-xs text-slate-600 dark:text-slate-400">
+                    {pwaTelemetry.navigation
+                      ? `${pwaTelemetry.navigation.originLabel} → ${pwaTelemetry.navigation.destinationLabel}`
+                      : ''}
+                  </p>
+                  {pwaTelemetry.navigation && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRouteSteps((s) => !s)}
+                      className="mt-2 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      {showRouteSteps
+                        ? isId
+                          ? 'Sembunyikan Langkah Jalan'
+                          : 'Hide Turn Steps'
+                        : isId
+                          ? `Lihat ${pwaTelemetry.navigation.steps.length} Langkah Navigasi`
+                          : `View ${pwaTelemetry.navigation.steps.length} Turn Steps`}
+                    </button>
+                  )}
+                </div>
+
+                {/* 2. Traffic Crowd & Congestion */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-[#242936] dark:bg-[#0d1017]">
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Activity className="h-3.5 w-3.5 text-amber-500" />
+                      {isId ? 'Keramaian Lalu Lintas' : 'Traffic Congestion'}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums">
+                      {pwaTelemetry.navigation ? `${pwaTelemetry.navigation.avgSpeedKmh} km/j` : ''}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-2 font-mono text-base font-bold tabular-nums ${
+                      pwaTelemetry.navigation?.trafficLevel === 'padat'
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : pwaTelemetry.navigation?.trafficLevel === 'sedang'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                  >
+                    {pwaTelemetry.navigation
+                      ? isId
+                        ? pwaTelemetry.navigation.trafficLabelId
+                        : pwaTelemetry.navigation.trafficLabelEn
+                      : '—'}
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    {pwaTelemetry.navigation
+                      ? isId
+                        ? pwaTelemetry.navigation.crowdFactorNoteId
+                        : pwaTelemetry.navigation.crowdFactorNoteEn
+                      : ''}
+                  </p>
+                </div>
+
+                {/* 3. Open-Meteo Real-Time Weather & Temperature */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-[#242936] dark:bg-[#0d1017]">
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <CloudSun className="h-3.5 w-3.5 text-sky-500" />
+                      {isId ? 'Cuaca & Suhu Lokasi' : 'Weather & Temperature'}
+                    </span>
+                    <span className="font-mono text-[11px]">Open-Meteo</span>
+                  </div>
+                  <p className="mt-2 font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                    {pwaTelemetry.environment.weather.temperatureC}°C ·{' '}
+                    {isId
+                      ? pwaTelemetry.environment.weather.conditionId
+                      : pwaTelemetry.environment.weather.conditionEn}
+                  </p>
+                  <p className="mt-1 flex items-center gap-2 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                    <Wind className="h-3.5 w-3.5 text-slate-400" />
+                    <span>
+                      {isId ? 'Kelembapan' : 'Humidity'} {pwaTelemetry.environment.weather.humidityPct}% ·{' '}
+                      {isId ? 'Angin' : 'Wind'} {pwaTelemetry.environment.weather.windSpeedKmh} km/j
+                    </span>
+                  </p>
+                </div>
+
+                {/* 4. VZ Green Carbon Map Metrics (CO2 ppm, AQI, PLN Grid) */}
+                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 dark:border-[#242936] dark:bg-[#0d1017]">
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Leaf className="h-3.5 w-3.5 text-emerald-500" />
+                      {isId ? 'Metrik Karbon VZ Green' : 'VZ Green Carbon Metrics'}
+                    </span>
+                    <a
+                      href="https://green.vz.gay"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-mono text-[11px] text-emerald-600 hover:underline dark:text-emerald-400"
+                    >
+                      green.vz.gay
+                    </a>
+                  </div>
+                  <p className="mt-2 font-mono text-base font-bold tabular-nums text-slate-900 dark:text-white">
+                    CO₂ {pwaTelemetry.environment.airQuality.co2Ppm} ppm · AQI {pwaTelemetry.environment.airQuality.usAqi}
+                  </p>
+                  <p className="mt-1 flex items-center gap-1.5 font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
+                    <Zap className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <span className="truncate">
+                      {pwaTelemetry.environment.gridIntensity.gridName} ({pwaTelemetry.environment.gridIntensity.gco2PerKwh} gCO₂/kWh)
+                    </span>
+                  </p>
+                  <p className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                    PM2.5: {pwaTelemetry.environment.airQuality.pm25} µg/m³ ·{' '}
+                    {isId
+                      ? pwaTelemetry.environment.airQuality.aqiLabelId
+                      : pwaTelemetry.environment.airQuality.aqiLabelEn}
+                  </p>
+                </div>
+              </div>
+
+              {/* Route Carbon Footprint Comparison Strip (KAI vs redBus vs Car vs Flight) */}
+              {pwaTelemetry.navigation && (
+                <div className="flex flex-col gap-2 rounded-lg border border-slate-200 bg-slate-50/50 px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between dark:border-[#242936] dark:bg-[#0d1017]/80">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    {isId
+                      ? `Perbandingan Jejak Karbon Rute (${pwaTelemetry.navigation.distanceKm} km):`
+                      : `Route Carbon Footprint Comparison (${pwaTelemetry.navigation.distanceKm} km):`}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-200">
+                    <span className="text-emerald-600 dark:text-emerald-400">
+                      Kereta KAI: {pwaTelemetry.navigation.routeEmissionsKg.trainKAI} kg CO₂e
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>Bus redBus: {pwaTelemetry.navigation.routeEmissionsKg.busRedbus} kg CO₂e</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Mobil: {pwaTelemetry.navigation.routeEmissionsKg.carPrivate} kg CO₂e</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-amber-600 dark:text-amber-400">
+                      Pesawat: {pwaTelemetry.navigation.routeEmissionsKg.flightEconomy} kg CO₂e
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* Collapsible Turn-by-Turn Steps */}
+              {showRouteSteps && pwaTelemetry.navigation && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-[#242936] dark:bg-[#0d1017]">
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    {isId ? 'Panduan Langkah Navigasi OSRM:' : 'OSRM Turn-by-Turn Steps:'}
+                  </p>
+                  <ol className="mt-2 list-decimal space-y-1 pl-4 text-slate-700 dark:text-slate-300">
+                    {pwaTelemetry.navigation.steps.map((step, idx) => (
+                      <li key={`${step.instruction}-${idx}`} className="flex items-center justify-between gap-3">
+                        <span>{step.instruction}</span>
+                        <span className="font-mono text-[11px] tabular-nums text-slate-500">
+                          {(step.distanceMeters / 1000).toFixed(1)} km
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left 7 Columns: Search + OpenStreetMap Canvas + Community Contributions Log */}
@@ -262,7 +726,7 @@ export function InteractiveMapSection({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={
-                  locale === 'id'
+                  isId
                     ? 'Cari lokasi global via OpenStreetMap Nominatim (misal: Danau Kelimutu, Kyoto, Labuan Bajo)...'
                     : 'Search worldwide via OpenStreetMap Nominatim...'
                 }
@@ -304,10 +768,12 @@ export function InteractiveMapSection({
             selectedZoom={zoom}
             pickedPoint={pickedPoint}
             onMapClick={handleMapClick}
+            routeGeometry={activeRouteGeometry}
+            originPoint={activeOriginPoint}
           />
 
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {locale === 'id'
+            {isId
               ? 'Tips: Klik langsung titik mana saja di peta untuk mengisi koordinat latitude & longitude secara otomatis.'
               : 'Tip: Click anywhere on the map to auto-fill latitude and longitude coordinates.'}
           </p>
@@ -315,7 +781,7 @@ export function InteractiveMapSection({
           {/* Recent Upstream Community Contributions */}
           <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-[#242936] dark:bg-[#12151d]">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-              {locale === 'id'
+              {isId
                 ? `Kontribusi Titik Wisata Terbaru (${contributions.length})`
                 : `Recent Community Map Contributions (${contributions.length})`}
             </h2>
@@ -381,11 +847,11 @@ export function InteractiveMapSection({
             <div className="flex items-center gap-2">
               <PlusCircle className="h-5 w-5 text-blue-600 dark:text-blue-400" />
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                {locale === 'id' ? 'Tambah Lokasi ke VZ Tour & OpenStreetMap' : 'Add Place to VZ Tour & OpenStreetMap'}
+                {isId ? 'Tambah Lokasi ke VZ Tour & OpenStreetMap' : 'Add Place to VZ Tour & OpenStreetMap'}
               </h2>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              {locale === 'id'
+              {isId
                 ? 'Lokasi yang Anda kirim tidak hanya tersimpan di VZ Tour, tetapi langsung mendorong kontribusi terbuka ke ekosistem OpenStreetMap melalui Notes API 0.6 dan tautan OSM iD Editor.'
                 : 'Locations are stored in VZ Tour and simultaneously dispatched upstream to OpenStreetMap Notes API 0.6 plus OSM iD Editor.'}
             </p>

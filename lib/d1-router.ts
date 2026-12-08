@@ -40,12 +40,17 @@ export interface ServiceBindingLike {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
+export interface WorkersAiBindingLike {
+  run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface VzTourCloudflareEnv {
   DB_TOUR_CATALOG?: D1DatabaseLike;
   DB_TOUR_COMMUNITY?: D1DatabaseLike;
   DB_TOUR_OPS?: D1DatabaseLike;
   TOUR_MEDIA_R2?: R2BucketLike;
   TOUR_CACHE_KV?: KvNamespaceLike;
+  AI?: WorkersAiBindingLike;
   WORKER_SELF_REFERENCE?: ServiceBindingLike;
   VZCULTURE_SERVICE?: ServiceBindingLike;
   VZLIBRARY_SERVICE?: ServiceBindingLike;
@@ -57,6 +62,11 @@ export interface VzTourCloudflareEnv {
   VZ_TOUR_SESSION_SECRET?: string;
   VAULT_MASTER_KEY?: string;
   OSM_CONTRIBUTE_MODE?: string;
+  WORKERS_AI_MODEL?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_AI_TOKEN?: string;
+  CF_API_TOKEN?: string;
+  GEMINI_API_KEY?: string;
 }
 
 export type TourD1Shard = 'catalog' | 'community' | 'ops';

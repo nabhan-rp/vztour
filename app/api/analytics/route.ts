@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { OIDC_SESSION_COOKIE_NAME } from '@/lib/vz-oidc';
 import {
   getAnalyticsSnapshotPersistent,
   recordAnalyticsEventPersistent,
@@ -46,7 +47,11 @@ export async function POST(req: NextRequest) {
 
   const label = typeof body.label === 'string' ? body.label.trim() : rawType;
   const path = typeof body.path === 'string' ? body.path.trim() : '/';
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   const actorRole: UserRole | 'guest' = actor?.role ?? 'guest';
 
   const meta: Record<string, string | number> = {};

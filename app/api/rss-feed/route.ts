@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { checkApiRateLimit } from '@/lib/auth0-config';
+import { checkApiRateLimit } from '@/lib/vz-oidc';
 import { readEdgeKvJson, writeEdgeKvJson } from '@/lib/d1-router';
 import { CURATED_TOURISM_RSS_SOURCES, isAllowedRssUrl, parseRssXml } from '@/lib/rss-parser';
 import { FALLBACK_RSS_ITEMS } from '@/lib/seed-data';

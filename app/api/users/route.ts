@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
+  OIDC_SESSION_COOKIE_NAME,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import { getRolePermissions } from '@/lib/rbac-auth';
 import {
   createManagedUserPersistent,
@@ -27,7 +28,11 @@ function extractClientIp(req: NextRequest): string {
 }
 
 export async function GET(req: NextRequest) {
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   const canSeeEmails = actor ? getRolePermissions(actor.role).canManageUsers : false;
   const { items } = await listManagedUsersPersistent();
 
@@ -66,7 +71,11 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ ok: false, error: security.reason || 'Forbidden' }, { status: 403 });
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   if (!actor || !getRolePermissions(actor.role).canManageUsers) {
     return NextResponse.json(
       { ok: false, error: 'Hanya Super Admin terautentikasi yang dapat mengubah peran pengguna.' },
@@ -118,7 +127,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: security.reason || 'Forbidden' }, { status: 403 });
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   if (!actor || !getRolePermissions(actor.role).canManageUsers) {
     return NextResponse.json(
       { ok: false, error: 'Hanya Super Admin terautentikasi yang dapat mengundang pengguna baru.' },
@@ -162,7 +175,7 @@ export async function POST(req: NextRequest) {
     articlesCount: 0,
     mapContributionsCount: 0,
     lastActiveAt: new Date().toISOString(),
-    ssoProvider: 'vz-sso',
+    ssoProvider: 'vz-accounts',
   };
 
   await createManagedUserPersistent(newUser);

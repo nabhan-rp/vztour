@@ -1,5 +1,16 @@
-import { verifyAuth0BearerToken } from './auth0-config';
-import { ensureTourShardSchema, type VzTourCloudflareEnv } from './d1-router';
+import {
+  assertReadOnlyUserSelectSql,
+  buildUserIdentityCandidates,
+  getOidcSession,
+  verifyVzAccountsBearerToken,
+  type UserIdentityInput,
+} from './vz-oidc';
+import {
+  ensureTourShardSchema,
+  resolveTourD1,
+  type D1DatabaseLike,
+  type VzTourCloudflareEnv,
+} from './d1-router';
 import { verifySessionToken } from './rbac-auth';
 import { SEED_ARTICLES, SEED_DESTINATIONS, SEED_OSM_CONTRIBUTIONS, SEED_USERS } from './seed-data';
 import { getAnalyticsSnapshot, getStore, recordAnalyticsEvent } from './server-store';
@@ -13,15 +24,18 @@ import type {
   OsmContribution,
   TravelArticle,
   UserRole,
+  UserTourSummaryPayload,
 } from './types';
 
 export interface VerifiedActor {
   id: string;
   sub: string;
+  legacyAuth0Sub?: string;
   email: string;
+  vzMail?: string;
   name: string;
   role: UserRole;
-  authMethod: 'local_hmac' | 'auth0_jwks' | 'auth0_userinfo';
+  authMethod: 'local_hmac' | 'vzaccounts_jwks' | 'vzaccounts_binding' | 'vzaccounts_userinfo' | 'vzaccounts_cookie';
 }
 
 interface DestinationRow {
@@ -88,7 +102,10 @@ interface OsmRow {
 
 interface UserRow {
   id: string;
+  vz_sub?: string | null;
+  legacy_auth0_sub?: string | null;
   auth0_sub: string | null;
+  vz_mail?: string | null;
   name: string;
   email: string;
   handle: string;
@@ -181,7 +198,10 @@ function mapOsmRow(row: OsmRow): OsmContribution {
 function mapUserRow(row: UserRow): ManagedUser {
   return {
     id: row.id,
+    vzSub: row.vz_sub ?? undefined,
+    legacyAuth0Sub: row.legacy_auth0_sub ?? row.auth0_sub ?? undefined,
     auth0Sub: row.auth0_sub ?? undefined,
+    vzMail: row.vz_mail ?? undefined,
     name: row.name,
     email: row.email,
     handle: row.handle,
@@ -498,10 +518,27 @@ export async function listManagedUsersPersistent(
 }
 
 export async function findOrProvisionSsoUserPersistent(
-  params: { sub: string; email?: string; name?: string },
+  params: {
+    sub: string;
+    legacyAuth0Sub?: string;
+    email?: string;
+    vzMail?: string;
+    name?: string;
+  },
   overrideEnv?: VzTourCloudflareEnv
 ): Promise<ManagedUser> {
-  const normalizedEmail = (params.email || `${params.sub.replace(/[^a-z0-9]/gi, '')}@accounts.vz.gay`)
+  const candidates = buildUserIdentityCandidates({
+    vzSub: params.sub,
+    legacyAuth0Sub: params.legacyAuth0Sub,
+    primaryEmail: params.email,
+    vzMail: params.vzMail,
+  });
+
+  const normalizedEmail = (
+    candidates.primaryEmail ||
+    candidates.vzMail ||
+    `${params.sub.replace(/[^a-z0-9]/gi, '')}@accounts.vz.gay`
+  )
     .trim()
     .toLowerCase();
   const displayName = (params.name || normalizedEmail.split('@')[0] || 'Pengguna VZ').trim().slice(0, 80);
@@ -514,21 +551,56 @@ export async function findOrProvisionSsoUserPersistent(
     await listManagedUsersPersistent(overrideEnv);
 
     const existing = await db
-      .prepare('SELECT * FROM rbac_users WHERE auth0_sub = ? OR LOWER(email) = ? LIMIT 1')
-      .bind(params.sub, normalizedEmail)
+      .prepare(
+        `SELECT * FROM rbac_users
+         WHERE vz_sub = ?
+            OR (? IS NOT NULL AND (legacy_auth0_sub = ? OR auth0_sub = ?))
+            OR auth0_sub = ?
+            OR LOWER(email) = ?
+            OR (? IS NOT NULL AND (LOWER(vz_mail) = ? OR LOWER(email) = ?))
+         LIMIT 1`
+      )
+      .bind(
+        params.sub,
+        candidates.legacyAuth0Sub,
+        candidates.legacyAuth0Sub,
+        candidates.legacyAuth0Sub,
+        params.sub,
+        normalizedEmail,
+        candidates.vzMail,
+        candidates.vzMail,
+        candidates.vzMail
+      )
       .first<UserRow>();
 
     if (existing) {
+      const preservedLegacy =
+        existing.legacy_auth0_sub ?? existing.auth0_sub ?? candidates.legacyAuth0Sub ?? null;
+      const resolvedVzMail = candidates.vzMail ?? existing.vz_mail ?? null;
       await db
-        .prepare('UPDATE rbac_users SET auth0_sub = ?, last_active_at = ? WHERE id = ?')
-        .bind(params.sub, nowIso, existing.id)
+        .prepare(
+          `UPDATE rbac_users
+           SET vz_sub = ?, legacy_auth0_sub = COALESCE(legacy_auth0_sub, ?), vz_mail = COALESCE(?, vz_mail),
+               sso_provider = 'vz-accounts', last_active_at = ?
+           WHERE id = ?`
+        )
+        .bind(params.sub, preservedLegacy, resolvedVzMail, nowIso, existing.id)
         .run();
-      return { ...mapUserRow(existing), auth0Sub: params.sub, lastActiveAt: nowIso };
+      return {
+        ...mapUserRow(existing),
+        vzSub: params.sub,
+        legacyAuth0Sub: preservedLegacy ?? undefined,
+        vzMail: resolvedVzMail ?? undefined,
+        ssoProvider: 'vz-accounts',
+        lastActiveAt: nowIso,
+      };
     }
 
     const newUser: ManagedUser = {
       id: `usr-${Date.now()}`,
-      auth0Sub: params.sub,
+      vzSub: params.sub,
+      legacyAuth0Sub: candidates.legacyAuth0Sub ?? undefined,
+      vzMail: candidates.vzMail ?? undefined,
       name: displayName,
       email: normalizedEmail,
       handle,
@@ -536,20 +608,23 @@ export async function findOrProvisionSsoUserPersistent(
       status: 'active',
       articlesCount: 0,
       mapContributionsCount: 0,
-      ssoProvider: 'vz-sso',
+      ssoProvider: 'vz-accounts',
       lastActiveAt: nowIso,
     };
 
     await db
       .prepare(
         `INSERT INTO rbac_users (
-          id, auth0_sub, name, email, handle, role, status,
+          id, vz_sub, legacy_auth0_sub, auth0_sub, vz_mail, name, email, handle, role, status,
           articles_count, map_contributions_count, sso_provider, last_active_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         newUser.id,
-        newUser.auth0Sub ?? null,
+        newUser.vzSub ?? null,
+        newUser.legacyAuth0Sub ?? null,
+        newUser.legacyAuth0Sub ?? null,
+        newUser.vzMail ?? null,
         newUser.name,
         newUser.email,
         newUser.handle,
@@ -565,18 +640,34 @@ export async function findOrProvisionSsoUserPersistent(
   }
 
   const store = getStore();
-  const found = store.users.find(
-    (u) => u.auth0Sub === params.sub || u.email.toLowerCase() === normalizedEmail
-  );
+  const found = store.users.find((u) => {
+    const uEmail = u.email.toLowerCase();
+    const uVzMail = u.vzMail?.toLowerCase();
+    return (
+      u.vzSub === params.sub ||
+      u.auth0Sub === params.sub ||
+      (candidates.legacyAuth0Sub &&
+        (u.legacyAuth0Sub === candidates.legacyAuth0Sub || u.auth0Sub === candidates.legacyAuth0Sub)) ||
+      uEmail === normalizedEmail ||
+      (candidates.vzMail && (uVzMail === candidates.vzMail || uEmail === candidates.vzMail))
+    );
+  });
   if (found) {
-    found.auth0Sub = params.sub;
+    found.vzSub = params.sub;
+    if (candidates.legacyAuth0Sub && !found.legacyAuth0Sub) {
+      found.legacyAuth0Sub = candidates.legacyAuth0Sub;
+    }
+    if (candidates.vzMail) found.vzMail = candidates.vzMail;
+    found.ssoProvider = 'vz-accounts';
     found.lastActiveAt = nowIso;
     return found;
   }
 
   const created: ManagedUser = {
     id: `usr-${Date.now()}`,
-    auth0Sub: params.sub,
+    vzSub: params.sub,
+    legacyAuth0Sub: candidates.legacyAuth0Sub ?? undefined,
+    vzMail: candidates.vzMail ?? undefined,
     name: displayName,
     email: normalizedEmail,
     handle,
@@ -584,7 +675,7 @@ export async function findOrProvisionSsoUserPersistent(
     status: 'active',
     articlesCount: 0,
     mapContributionsCount: 0,
-    ssoProvider: 'vz-sso',
+    ssoProvider: 'vz-accounts',
     lastActiveAt: nowIso,
   };
   store.users.unshift(created);
@@ -786,53 +877,312 @@ export async function getAnalyticsSnapshotPersistent(
 }
 
 /**
- * Verifies the caller's Bearer token from either:
- *  1. Server-signed RBAC session token (HMAC-SHA256)
- *  2. Auth0 SSO token issued by accounts.vz.gay (RS256 JWKS or /userinfo)
- * Resolves the authoritative role from DB_TOUR_OPS (never trusting client claims).
+ * Verifies the caller from either:
+ *  1. Server-signed RBAC session token (HMAC-SHA256 Bearer)
+ *  2. Akun VZ OIDC token (accounts.vz.gay JWKS ES256/RS256, Service Binding VZACCOUNTS, or /oauth/userinfo)
+ *  3. HttpOnly OIDC session cookie established via /auth/callback
+ * Resolves the authoritative role via dual-identity lookup in DB_TOUR_OPS.
  */
 export async function verifyRequestActor(
   authorizationHeader: string | null,
-  overrideEnv?: VzTourCloudflareEnv
+  overrideEnv?: VzTourCloudflareEnv,
+  oidcSessionId?: string
 ): Promise<VerifiedActor | null> {
-  if (!authorizationHeader?.startsWith('Bearer ')) return null;
-  const rawToken = authorizationHeader.slice(7).trim();
-  if (!rawToken) return null;
+  if (authorizationHeader?.startsWith('Bearer ')) {
+    const rawToken = authorizationHeader.slice(7).trim();
+    if (rawToken) {
+      // 1. Check local HMAC-SHA256 server session token first
+      const localSession = verifySessionToken(rawToken);
+      if (localSession) {
+        return {
+          id: localSession.sub,
+          sub: localSession.sub,
+          email: localSession.email,
+          name: localSession.name,
+          role: localSession.role,
+          authMethod: 'local_hmac',
+        };
+      }
 
-  // 1. Check local HMAC-SHA256 server session token first
-  const localSession = verifySessionToken(rawToken);
-  if (localSession) {
+      // 2. Check Akun VZ OIDC Bearer token (JWKS / VZACCOUNTS binding / userinfo)
+      const vzIdentity = await verifyVzAccountsBearerToken(authorizationHeader, overrideEnv);
+      if (vzIdentity) {
+        const user = await findOrProvisionSsoUserPersistent(
+          {
+            sub: vzIdentity.sub,
+            legacyAuth0Sub: vzIdentity.legacyAuth0Sub,
+            email: vzIdentity.email,
+            vzMail: vzIdentity.vzMail,
+            name: vzIdentity.name,
+          },
+          overrideEnv
+        );
+        if (user.status === 'suspended') return null;
+
+        return {
+          id: user.id,
+          sub: vzIdentity.sub,
+          legacyAuth0Sub: user.legacyAuth0Sub,
+          email: user.email,
+          vzMail: user.vzMail,
+          name: user.name,
+          role: user.role,
+          authMethod: vzIdentity.verificationMethod,
+        };
+      }
+    }
+  }
+
+  // 3. Check HttpOnly OIDC session cookie if present
+  if (oidcSessionId) {
+    const session = getOidcSession(oidcSessionId);
+    if (session) {
+      const user = await findOrProvisionSsoUserPersistent(
+        {
+          sub: session.identity.sub,
+          legacyAuth0Sub: session.identity.legacyAuth0Sub,
+          email: session.identity.email,
+          vzMail: session.identity.vzMail,
+          name: session.identity.name,
+        },
+        overrideEnv
+      );
+      if (user.status === 'suspended') return null;
+      return {
+        id: user.id,
+        sub: session.identity.sub,
+        legacyAuth0Sub: user.legacyAuth0Sub,
+        email: user.email,
+        vzMail: user.vzMail,
+        name: user.name,
+        role: user.role,
+        authMethod: 'vzaccounts_cookie',
+      };
+    }
+  }
+
+  return null;
+}
+
+async function runReadOnlyCountQuery(
+  db: D1DatabaseLike | null,
+  sql: string,
+  params: unknown[]
+): Promise<{ count: number; lastAt: string | null }> {
+  if (!db || params.length === 0) return { count: 0, lastAt: null };
+  assertReadOnlyUserSelectSql(sql);
+  try {
+    const row = await db
+      .prepare(sql)
+      .bind(...params)
+      .first<{ cnt?: number | string | null; last_at?: string | null }>();
     return {
-      id: localSession.sub,
-      sub: localSession.sub,
-      email: localSession.email,
-      name: localSession.name,
-      role: localSession.role,
-      authMethod: 'local_hmac',
+      count: Number(row?.cnt ?? 0) || 0,
+      lastAt: typeof row?.last_at === 'string' && row.last_at.trim() ? row.last_at : null,
+    };
+  } catch {
+    return { count: 0, lastAt: null };
+  }
+}
+
+function buildPlaceholders(count: number): string {
+  return Array.from({ length: count }, () => '?').join(', ');
+}
+
+function pickLatestIso(dates: Array<string | null | undefined>): string | null {
+  let latestMs = -1;
+  let latestIso: string | null = null;
+  for (const d of dates) {
+    if (!d) continue;
+    const ms = Date.parse(d);
+    if (!Number.isNaN(ms) && ms > latestMs) {
+      latestMs = ms;
+      latestIso = new Date(ms).toISOString();
+    }
+  }
+  return latestIso;
+}
+
+/**
+ * STRICTLY READ-ONLY user summary query for internal RPC (`GET /internal/v1/user-summary`).
+ * Uses dual-identity candidates (vzSub, legacyAuth0Sub, primaryEmail, vzMail) across
+ * DB_TOUR_CATALOG and DB_TOUR_COMMUNITY with parameterized SELECT WHERE clauses only (zero writes/DDL).
+ */
+export async function getUserTourSummaryReadOnly(
+  identity: UserIdentityInput,
+  overrideEnv?: VzTourCloudflareEnv
+): Promise<UserTourSummaryPayload> {
+  const candidates = buildUserIdentityCandidates(identity);
+
+  if (candidates.allCandidates.length === 0) {
+    return {
+      ok: true,
+      serviceId: 'vztour',
+      status: 'active',
+      hasActivity: false,
+      headline: '0 rencana perjalanan & 0 tempat tersimpan',
+      summaryId: '0 rencana perjalanan & 0 tempat tersimpan',
+      summaryEn: '0 itineraries & 0 saved destinations',
+      itemCount: 0,
+      lastActivityAt: null,
+      highlights: [
+        {
+          label: 'Rencana perjalanan',
+          labelId: 'Rencana perjalanan',
+          labelEn: 'Itineraries',
+          value: '0',
+        },
+        {
+          label: 'Destinasi tersimpan',
+          labelId: 'Destinasi tersimpan',
+          labelEn: 'Saved destinations',
+          value: '0',
+        },
+      ],
     };
   }
 
-  // 2. Check Auth0 SSO Bearer token (accounts.vz.gay)
-  const auth0Session = await verifyAuth0BearerToken(authorizationHeader);
-  if (!auth0Session) return null;
+  const catalogDb = resolveTourD1('catalog', overrideEnv).db;
+  const communityDb = resolveTourD1('community', overrideEnv).db;
 
-  const user = await findOrProvisionSsoUserPersistent(
+  const allPh = buildPlaceholders(candidates.allCandidates.length);
+  const subPh =
+    candidates.subCandidates.length > 0 ? buildPlaceholders(candidates.subCandidates.length) : null;
+  const emailPh =
+    candidates.emailCandidates.length > 0
+      ? buildPlaceholders(candidates.emailCandidates.length)
+      : null;
+
+  const buildOwnerWhere = (): { clause: string; params: string[] } => {
+    const parts: string[] = [];
+    const params: string[] = [];
+    if (subPh) {
+      parts.push(`owner_sub IN (${subPh})`, `legacy_auth0_sub IN (${subPh})`);
+      params.push(...candidates.subCandidates, ...candidates.subCandidates);
+    }
+    if (emailPh) {
+      parts.push(`LOWER(owner_email) IN (${emailPh})`, `LOWER(owner_vz_mail) IN (${emailPh})`);
+      params.push(...candidates.emailCandidates, ...candidates.emailCandidates);
+    }
+    return { clause: parts.join(' OR '), params };
+  };
+
+  const ownerFilter = buildOwnerWhere();
+
+  const [itinerariesRes, savedDestRes, bookingsRes, rssBookmarksRes, ugcArticlesRes, osmPinsRes] =
+    await Promise.all([
+      runReadOnlyCountQuery(
+        catalogDb,
+        `SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM travel_itineraries WHERE ${ownerFilter.clause}`,
+        ownerFilter.params
+      ),
+      runReadOnlyCountQuery(
+        catalogDb,
+        `SELECT COUNT(*) AS cnt, MAX(saved_at) AS last_at FROM saved_destinations WHERE ${ownerFilter.clause}`,
+        ownerFilter.params
+      ),
+      runReadOnlyCountQuery(
+        catalogDb,
+        `SELECT COUNT(*) AS cnt, MAX(booked_at) AS last_at FROM travel_bookings WHERE ${ownerFilter.clause}`,
+        ownerFilter.params
+      ),
+      runReadOnlyCountQuery(
+        catalogDb,
+        `SELECT COUNT(*) AS cnt, MAX(saved_at) AS last_at FROM saved_rss_bookmarks WHERE LOWER(actor_key) IN (${allPh}) OR actor_key IN (${allPh})`,
+        [...candidates.allCandidates.map((c) => c.toLowerCase()), ...candidates.allCandidates]
+      ),
+      runReadOnlyCountQuery(
+        communityDb,
+        `SELECT COUNT(*) AS cnt, MAX(published_at) AS last_at FROM tour_articles WHERE actor_sub IN (${allPh}) OR LOWER(actor_sub) IN (${allPh})`,
+        [...candidates.allCandidates, ...candidates.allCandidates.map((c) => c.toLowerCase())]
+      ),
+      runReadOnlyCountQuery(
+        communityDb,
+        `SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM osm_contributions WHERE actor_sub IN (${allPh}) OR LOWER(actor_sub) IN (${allPh})`,
+        [...candidates.allCandidates, ...candidates.allCandidates.map((c) => c.toLowerCase())]
+      ),
+    ]);
+
+  // Fallback preview-memory read-only aggregation when D1 bindings are not attached locally
+  let memoryArticlesCount = 0;
+  let memoryOsmCount = 0;
+  let memoryLastAt: string | null = null;
+  if (!catalogDb && !communityDb) {
+    const store = getStore();
+    const candidateLowerSet = new Set(candidates.allCandidates.map((c) => c.toLowerCase()));
+    const matchedUser = store.users.find(
+      (u) =>
+        (u.vzSub && candidateLowerSet.has(u.vzSub.toLowerCase())) ||
+        (u.legacyAuth0Sub && candidateLowerSet.has(u.legacyAuth0Sub.toLowerCase())) ||
+        (u.auth0Sub && candidateLowerSet.has(u.auth0Sub.toLowerCase())) ||
+        candidateLowerSet.has(u.email.toLowerCase()) ||
+        (u.vzMail && candidateLowerSet.has(u.vzMail.toLowerCase()))
+    );
+    if (matchedUser) {
+      memoryArticlesCount = matchedUser.articlesCount;
+      memoryOsmCount = matchedUser.mapContributionsCount;
+      memoryLastAt = matchedUser.lastActiveAt;
+    }
+  }
+
+  const itineraryCount = itinerariesRes.count + ugcArticlesRes.count + memoryArticlesCount;
+  const savedDestinationCount =
+    savedDestRes.count + rssBookmarksRes.count + osmPinsRes.count + memoryOsmCount;
+  const bookingCount = bookingsRes.count;
+  const itemCount = itineraryCount + savedDestinationCount + bookingCount;
+
+  const lastActivityAt = pickLatestIso([
+    itinerariesRes.lastAt,
+    savedDestRes.lastAt,
+    bookingsRes.lastAt,
+    rssBookmarksRes.lastAt,
+    ugcArticlesRes.lastAt,
+    osmPinsRes.lastAt,
+    memoryLastAt,
+  ]);
+
+  const headline =
+    bookingCount > 0
+      ? `${itineraryCount} rencana perjalanan, ${savedDestinationCount} tempat tersimpan & ${bookingCount} pemesanan`
+      : `${itineraryCount} rencana perjalanan & ${savedDestinationCount} tempat tersimpan`;
+  const summaryEn =
+    bookingCount > 0
+      ? `${itineraryCount} itineraries, ${savedDestinationCount} saved places & ${bookingCount} bookings`
+      : `${itineraryCount} itineraries & ${savedDestinationCount} saved destinations`;
+
+  const highlights: UserTourSummaryPayload['highlights'] = [
     {
-      sub: auth0Session.sub,
-      email: auth0Session.email,
-      name: auth0Session.name,
+      label: 'Rencana perjalanan',
+      labelId: 'Rencana perjalanan',
+      labelEn: 'Itineraries',
+      value: String(itineraryCount),
     },
-    overrideEnv
-  );
-
-  if (user.status === 'suspended') return null;
+    {
+      label: 'Destinasi tersimpan',
+      labelId: 'Destinasi tersimpan',
+      labelEn: 'Saved destinations',
+      value: String(savedDestinationCount),
+    },
+  ];
+  if (bookingCount > 0) {
+    highlights.push({
+      label: 'Pemesanan perjalanan',
+      labelId: 'Pemesanan perjalanan',
+      labelEn: 'Travel bookings',
+      value: String(bookingCount),
+    });
+  }
 
   return {
-    id: user.id,
-    sub: auth0Session.sub,
-    email: user.email,
-    name: user.name,
-    role: user.role,
-    authMethod: auth0Session.verificationMethod,
+    ok: true,
+    serviceId: 'vztour',
+    status: 'active',
+    hasActivity: itemCount > 0,
+    headline,
+    summaryId: headline,
+    summaryEn,
+    itemCount,
+    lastActivityAt,
+    highlights,
   };
 }

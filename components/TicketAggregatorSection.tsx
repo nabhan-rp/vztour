@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { BedDouble, Bus, Compass, ExternalLink, Plane, Search, Train } from 'lucide-react';
+import { BedDouble, Bus, Compass, CreditCard, ExternalLink, Plane, Search, Train } from 'lucide-react';
 import { formatIdr } from '@/lib/i18n';
 import type { Locale, TicketCategory, TicketPartnerOffer } from '@/lib/types';
 
@@ -87,17 +87,30 @@ export function TicketAggregatorSection({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-slate-200 pb-5 dark:border-[#242936]">
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-          {locale === 'id'
-            ? 'Agregator Pemesanan Tiket & Akomodasi Perjalanan'
-            : 'Travel Ticket & Accommodation Aggregator'}
-        </h1>
-        <p className="mt-1.5 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
-          {locale === 'id'
-            ? 'Bandingkan dan arahkan pemesanan langsung ke mitra resmi seperti Traveloka, KAI (booking.kai.id), redBus, RedDoorz, Tiket.com, Booking.com, Klook, dan Rome2Rio melalui API publik & deep-link terverifikasi.'
-            : 'Compare and jump directly to official booking partners including Traveloka, KAI, redBus, RedDoorz, Tiket.com, Booking.com, Klook, and Rome2Rio.'}
-        </p>
+      <div className="flex flex-col gap-4 border-b border-slate-200 pb-5 md:flex-row md:items-end md:justify-between dark:border-[#242936]">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            {locale === 'id'
+              ? 'Agregator Pemesanan Tiket & Akomodasi Perjalanan'
+              : 'Travel Ticket & Accommodation Aggregator'}
+          </h1>
+          <p className="mt-1.5 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
+            {locale === 'id'
+              ? 'Bandingkan dan arahkan pemesanan langsung ke mitra resmi seperti Traveloka, KAI (booking.kai.id), redBus, RedDoorz, Tiket.com, Booking.com, Klook, dan Rome2Rio melalui API publik & tautan resmi terverifikasi.'
+              : 'Compare and jump directly to official booking partners including Traveloka, KAI, redBus, RedDoorz, Tiket.com, Booking.com, Klook, and Rome2Rio.'}
+          </p>
+        </div>
+
+        <a
+          href="https://myaccount.vz.gay"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2 text-xs font-medium text-indigo-700 transition-colors hover:bg-indigo-500/15 dark:text-indigo-300 whitespace-nowrap shrink-0 self-start md:self-auto"
+        >
+          <CreditCard className="h-3.5 w-3.5" />
+          {locale === 'id' ? 'Pengaturan Pembayaran (VZ Pay)' : 'Travel Payments (VZ Pay)'}
+          <ExternalLink className="h-3 w-3 opacity-75" />
+        </a>
       </div>
 
       {/* Search Builder Card */}

@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { NextRequest, NextResponse } from 'next/server';
-import { checkApiRateLimit, validateApiRequestSecurity } from '@/lib/auth0-config';
+import { checkApiRateLimit, validateApiRequestSecurity } from '@/lib/vz-oidc';
 import { getCloudflareEnv, readEdgeKvJson, writeEdgeKvJson } from '@/lib/d1-router';
 import {
   AI_SEARCH_MODELS,

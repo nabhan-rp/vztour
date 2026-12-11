@@ -116,56 +116,33 @@ export function VzTourApp({
       }
     });
 
-    fetch('/api/auth')
+    fetch('/api/auth', { credentials: 'include' })
       .then((r) => r.json())
-      .then((json: { ok?: boolean; needsAdminClaim?: boolean }) => {
-        if (active && json.ok && typeof json.needsAdminClaim === 'boolean') {
-          setNeedsAdminClaim(json.needsAdminClaim);
+      .then(
+        (json: {
+          ok?: boolean;
+          needsAdminClaim?: boolean;
+          session?: AuthSessionUser | null;
+        }) => {
+          if (!active) return;
+          if (json.ok && typeof json.needsAdminClaim === 'boolean') {
+            setNeedsAdminClaim(json.needsAdminClaim);
+          }
+          if (json.ok && json.session) {
+            setSessionUser(json.session);
+          }
+        }
+      )
+      .catch(() => undefined);
+
+    fetch('/api/auth/oidc/status', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((json: { ok?: boolean; authenticated?: boolean; user?: AuthSessionUser | null }) => {
+        if (active && json.ok && json.authenticated && json.user) {
+          setSessionUser(json.user);
         }
       })
       .catch(() => undefined);
-
-    // Handle Auth0 SSO redirect callback from accounts.vz.gay (holds token strictly in React memory)
-    const search = new URLSearchParams(window.location.search);
-    if (search.has('code') && search.has('state')) {
-      import('@auth0/auth0-spa-js')
-        .then(async ({ createAuth0Client }) => {
-          const domain = process.env.NEXT_PUBLIC_AUTH0_DOMAIN || 'accounts.vz.gay';
-          const clientId = process.env.NEXT_PUBLIC_AUTH0_CLIENT_ID || 'PqjsixbM2v5m1x9BWakveyXx8GuXj0Im';
-          const client = await createAuth0Client({
-            domain,
-            clientId,
-            authorizationParams: {
-              redirect_uri: `${window.location.origin}/?section=dashboard`,
-            },
-            cacheLocation: 'memory',
-          });
-          await client.handleRedirectCallback();
-          const token = await client.getTokenSilently();
-          if (!token || !active) return;
-
-          const verifyRes = await fetch('/api/auth/session', {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'X-Requested-With': 'VZ-Tour-Client',
-            },
-          });
-          const verifyJson = (await verifyRes.json()) as {
-            authenticated?: boolean;
-            user?: AuthSessionUser;
-          };
-          if (active && verifyRes.ok && verifyJson.authenticated && verifyJson.user) {
-            setAuthToken(token);
-            setSessionUser(verifyJson.user);
-            setSection('dashboard');
-          }
-          const cleanUrl = new URL(window.location.href);
-          cleanUrl.searchParams.delete('code');
-          cleanUrl.searchParams.delete('state');
-          window.history.replaceState({}, '', cleanUrl.toString());
-        })
-        .catch(() => undefined);
-    }
 
     return () => {
       active = false;
@@ -316,6 +293,7 @@ export function VzTourApp({
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/v1/articles', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify(payload),
       });
@@ -359,6 +337,7 @@ export function VzTourApp({
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/osm/contribute', {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify(payload),
       });
@@ -612,8 +591,11 @@ export function VzTourApp({
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5 text-xs text-slate-500 dark:border-[#1c212c] dark:text-slate-500">
             <p>© {new Date().getFullYear()} VZ Tour · PT Galeri Langkah Bahagia Yuwana (galbay).</p>
             <div className="flex flex-wrap gap-4">
-              <a href="https://vz.gay" target="_blank" rel="noopener noreferrer" className="hover:text-slate-700 dark:hover:text-slate-300">
+              <a href="https://myaccount.vz.gay" target="_blank" rel="noopener noreferrer" className="hover:text-slate-700 dark:hover:text-slate-300">
                 MyAccount
+              </a>
+              <a href="https://myaccount.vz.gay" target="_blank" rel="noopener noreferrer" className="hover:text-slate-700 dark:hover:text-slate-300">
+                VZ Pay
               </a>
               <a href="https://jajanserver.com" target="_blank" rel="noopener noreferrer" className="hover:text-slate-700 dark:hover:text-slate-300">
                 jajanserver.com

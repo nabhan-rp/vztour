@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
+  deleteOidcSession,
+  OIDC_SESSION_COOKIE_NAME,
   purgeServerTokenCache,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import { getRolePermissions } from '@/lib/rbac-auth';
 import { verifyRequestActor } from '@/lib/tour-repository';
 
@@ -19,9 +21,9 @@ function extractClientIp(req: NextRequest): string {
 }
 
 /**
- * Server-side Auth0 SSO (accounts.vz.gay) & RBAC Bearer session verifier.
- * Verifies cryptographic RS256 JWKS (or /userinfo) and resolves the authoritative
- * user role from Cloudflare D1 (DB_TOUR_OPS).
+ * Server-side Akun VZ OIDC (accounts.vz.gay) & RBAC Bearer/Cookie session verifier.
+ * Verifies cryptographic ES256/RS256 JWKS (or VZACCOUNTS Service Binding / /oauth/userinfo)
+ * and resolves the authoritative user role via dual-identity lookup in DB_TOUR_OPS.
  */
 export async function GET(req: NextRequest) {
   const clientIp = extractClientIp(req);
@@ -53,7 +55,11 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   if (!actor) {
     return NextResponse.json(
       { authenticated: false, error: 'Sesi tidak valid atau belum masuk.' },
@@ -68,6 +74,7 @@ export async function GET(req: NextRequest) {
         id: actor.id,
         sub: actor.sub,
         email: actor.email,
+        vzMail: actor.vzMail,
         name: actor.name,
         role: actor.role,
         authMethod: actor.authMethod,
@@ -103,5 +110,20 @@ export async function DELETE(req: NextRequest) {
   }
 
   await purgeServerTokenCache(req.headers.get('authorization'));
-  return NextResponse.json({ purged: true }, { status: 200, headers: { 'Cache-Control': 'no-store' } });
+  const sessionId = req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value;
+  if (sessionId) {
+    deleteOidcSession(sessionId);
+  }
+  const response = NextResponse.json(
+    { purged: true },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } }
+  );
+  response.cookies.set(OIDC_SESSION_COOKIE_NAME, '', {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none',
+    path: '/',
+    maxAge: 0,
+  });
+  return response;
 }

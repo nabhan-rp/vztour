@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
-  getPublicAuth0Config,
+  getPublicVzOidcConfig,
+  OIDC_SESSION_COOKIE_NAME,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import { getCloudflareEnv } from '@/lib/d1-router';
 import {
   getRolePermissions,
@@ -38,8 +39,12 @@ function extractClientIp(req: NextRequest): string {
 export async function GET(req: NextRequest) {
   const claimedHash = await getClaimedAdminHashPersistent();
   const hasEnvPass = getEnvAdminPasscode().length > 0;
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
-  const auth0 = getPublicAuth0Config();
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
+  const oidc = getPublicVzOidcConfig();
 
   return NextResponse.json(
     {
@@ -47,14 +52,16 @@ export async function GET(req: NextRequest) {
       adminConfigured: hasEnvPass || Boolean(claimedHash),
       needsAdminClaim: !hasEnvPass && !claimedHash,
       sso: {
-        provider: 'auth0',
-        domain: auth0.domain,
-        enabled: auth0.enabled,
+        provider: 'vz-accounts',
+        issuer: oidc.issuer,
+        myAccountUrl: oidc.myAccountUrl,
+        enabled: oidc.enabled,
       },
       session: actor
         ? {
             id: actor.id,
             email: actor.email,
+            vzMail: actor.vzMail,
             name: actor.name,
             role: actor.role,
             authMethod: actor.authMethod,

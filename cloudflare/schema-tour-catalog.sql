@@ -46,3 +46,66 @@ CREATE TABLE IF NOT EXISTS saved_rss_bookmarks (
 
 CREATE INDEX IF NOT EXISTS idx_saved_rss_actor
   ON saved_rss_bookmarks(actor_key, saved_at DESC);
+
+CREATE TABLE IF NOT EXISTS travel_itineraries (
+  id TEXT PRIMARY KEY,
+  owner_sub TEXT,
+  legacy_auth0_sub TEXT,
+  owner_email TEXT,
+  owner_vz_mail TEXT,
+  title TEXT NOT NULL,
+  destination_slug TEXT,
+  start_date TEXT,
+  end_date TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_itineraries_owner_sub
+  ON travel_itineraries(owner_sub, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_itineraries_legacy_sub
+  ON travel_itineraries(legacy_auth0_sub, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_itineraries_owner_email
+  ON travel_itineraries(owner_email, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS saved_destinations (
+  id TEXT PRIMARY KEY,
+  owner_sub TEXT,
+  legacy_auth0_sub TEXT,
+  owner_email TEXT,
+  owner_vz_mail TEXT,
+  destination_id TEXT NOT NULL,
+  destination_name TEXT NOT NULL,
+  region TEXT NOT NULL DEFAULT '',
+  saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_dest_owner_sub
+  ON saved_destinations(owner_sub, saved_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_saved_dest_legacy_sub
+  ON saved_destinations(legacy_auth0_sub, saved_at DESC);
+
+CREATE TABLE IF NOT EXISTS travel_bookings (
+  id TEXT PRIMARY KEY,
+  owner_sub TEXT,
+  legacy_auth0_sub TEXT,
+  owner_email TEXT,
+  owner_vz_mail TEXT,
+  partner_name TEXT NOT NULL,
+  route_label TEXT NOT NULL,
+  booking_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'planned',
+  travel_date TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_bookings_owner_sub
+  ON travel_bookings(owner_sub, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_bookings_legacy_sub
+  ON travel_bookings(legacy_auth0_sub, updated_at DESC);

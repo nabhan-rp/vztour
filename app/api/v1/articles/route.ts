@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
+  OIDC_SESSION_COOKIE_NAME,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import { isValidMediaObjectKey } from '@/lib/d1-router';
 import {
   createArticlePersistent,
@@ -105,7 +106,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   const isEditorial = actor && (actor.role === 'super_admin' || actor.role === 'editor');
   const safeCategory = (ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'itinerary') as
     | DestinationCategory

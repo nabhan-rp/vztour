@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
+  OIDC_SESSION_COOKIE_NAME,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import {
   buildSafeMediaObjectKey,
   storeTourMediaObject,
@@ -71,7 +72,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: validation.error }, { status: 400 });
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   const uploadedBy = actor ? `${actor.name} (${actor.role})` : 'Kontributor VZ Tour';
   const objectKey = buildSafeMediaObjectKey(scope, validation.extension);
 

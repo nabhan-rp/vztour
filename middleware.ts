@@ -6,8 +6,8 @@ const CONTENT_SECURITY_POLICY = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https:",
-  "connect-src 'self' https://accounts.vz.gay https://*.auth0.com https://nominatim.openstreetmap.org https://api.openstreetmap.org https://master.apis.dev.openstreetmap.org",
-  "frame-src 'self' https://accounts.vz.gay https://*.auth0.com",
+  "connect-src 'self' https://accounts.vz.gay https://myaccount.vz.gay https://nominatim.openstreetmap.org https://api.openstreetmap.org https://master.apis.dev.openstreetmap.org",
+  "frame-src 'self' https://accounts.vz.gay https://myaccount.vz.gay",
   "base-uri 'self'",
   "form-action 'self' https://accounts.vz.gay",
 ].join('; ');

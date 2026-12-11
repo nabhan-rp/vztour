@@ -52,11 +52,18 @@ export interface VzTourCloudflareEnv {
   TOUR_CACHE_KV?: KvNamespaceLike;
   AI?: WorkersAiBindingLike;
   WORKER_SELF_REFERENCE?: ServiceBindingLike;
+  VZACCOUNTS?: ServiceBindingLike;
   VZCULTURE_SERVICE?: ServiceBindingLike;
   VZLIBRARY_SERVICE?: ServiceBindingLike;
   VZBUILDER_SERVICE?: ServiceBindingLike;
   VZDESK_SERVICE?: ServiceBindingLike;
   VZLINKS_SERVICE?: ServiceBindingLike;
+  APP_URL?: string;
+  VZ_ACCOUNTS_ISSUER?: string;
+  VZ_ACCOUNTS_CLIENT_ID?: string;
+  VZ_ACCOUNTS_CLIENT_SECRET?: string;
+  VZ_MYACCOUNT_URL?: string;
+  INTERNAL_RPC_SECRET?: string;
   R2_PUBLIC_CDN_BASE_URL?: string;
   VZ_TOUR_ADMIN_PASSCODE?: string;
   VZ_TOUR_SESSION_SECRET?: string;
@@ -115,6 +122,44 @@ const CATALOG_AUTO_DDL: string[] = [
     saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (actor_key, item_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS travel_itineraries (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT,
+    legacy_auth0_sub TEXT,
+    owner_email TEXT,
+    owner_vz_mail TEXT,
+    title TEXT NOT NULL,
+    destination_id TEXT,
+    start_date TEXT,
+    end_date TEXT,
+    status TEXT NOT NULL DEFAULT 'planned',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_travel_itineraries_owner ON travel_itineraries(owner_sub, legacy_auth0_sub, owner_email)`,
+  `CREATE TABLE IF NOT EXISTS saved_destinations (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT,
+    legacy_auth0_sub TEXT,
+    owner_email TEXT,
+    owner_vz_mail TEXT,
+    destination_id TEXT NOT NULL,
+    destination_name TEXT NOT NULL,
+    saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_saved_destinations_owner ON saved_destinations(owner_sub, legacy_auth0_sub, owner_email)`,
+  `CREATE TABLE IF NOT EXISTS travel_bookings (
+    id TEXT PRIMARY KEY,
+    owner_sub TEXT,
+    legacy_auth0_sub TEXT,
+    owner_email TEXT,
+    owner_vz_mail TEXT,
+    provider TEXT NOT NULL,
+    route_label TEXT NOT NULL,
+    booking_status TEXT NOT NULL DEFAULT 'confirmed',
+    booked_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_travel_bookings_owner ON travel_bookings(owner_sub, legacy_auth0_sub, owner_email)`,
 ];
 
 const COMMUNITY_AUTO_DDL: string[] = [
@@ -175,7 +220,10 @@ const COMMUNITY_AUTO_DDL: string[] = [
 const OPS_AUTO_DDL: string[] = [
   `CREATE TABLE IF NOT EXISTS rbac_users (
     id TEXT PRIMARY KEY,
+    vz_sub TEXT UNIQUE,
+    legacy_auth0_sub TEXT,
     auth0_sub TEXT UNIQUE,
+    vz_mail TEXT,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE,
     handle TEXT NOT NULL,
@@ -183,7 +231,7 @@ const OPS_AUTO_DDL: string[] = [
     status TEXT NOT NULL DEFAULT 'active',
     articles_count INTEGER NOT NULL DEFAULT 0,
     map_contributions_count INTEGER NOT NULL DEFAULT 0,
-    sso_provider TEXT NOT NULL DEFAULT 'vz-sso',
+    sso_provider TEXT NOT NULL DEFAULT 'vz-accounts',
     last_active_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`,
@@ -272,6 +320,20 @@ export async function ensureTourShardSchema(
   const statements = SHARD_DDL_MAP[shard];
   for (const sql of statements) {
     await resolved.db.prepare(sql).run();
+  }
+  if (shard === 'ops') {
+    const migrations = [
+      'ALTER TABLE rbac_users ADD COLUMN vz_sub TEXT',
+      'ALTER TABLE rbac_users ADD COLUMN legacy_auth0_sub TEXT',
+      'ALTER TABLE rbac_users ADD COLUMN vz_mail TEXT',
+    ];
+    for (const alterSql of migrations) {
+      try {
+        await resolved.db.prepare(alterSql).run();
+      } catch {
+        // Column already exists on fresh or migrated D1 instances
+      }
+    }
   }
   initializedShards.add(resolved.db);
   return resolved;

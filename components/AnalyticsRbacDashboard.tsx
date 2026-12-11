@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  CreditCard,
   ExternalLink,
   KeyRound,
   RefreshCw,
   ShieldCheck,
+  UserCircle2,
   UserPlus,
   Users,
 } from 'lucide-react';
@@ -27,6 +29,7 @@ import type { AnalyticsSnapshot, Locale, ManagedUser, UserRole } from '@/lib/typ
 export interface AuthSessionUser {
   id: string;
   email: string;
+  vzMail?: string;
   name: string;
   role: UserRole;
   permissions: {
@@ -55,6 +58,15 @@ const ROLE_LABELS: Record<UserRole, string> = {
   member: 'Anggota',
 };
 
+const PROVIDER_LABELS: Record<ManagedUser['ssoProvider'], string> = {
+  'vz-accounts': 'Akun VZ',
+  'vz-sso': 'Akun VZ',
+  google: 'Google',
+  local: 'Lokal',
+};
+
+const MYACCOUNT_URL = 'https://myaccount.vz.gay';
+
 export function AnalyticsRbacDashboard({
   locale,
   analytics,
@@ -81,6 +93,9 @@ export function AnalyticsRbacDashboard({
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<UserRole>('contributor');
 
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
   // Live polling for real-time analytics while viewing Dashboard
   useEffect(() => {
     if (!liveSync) return;
@@ -90,28 +105,31 @@ export function AnalyticsRbacDashboard({
     return () => window.clearInterval(timer);
   }, [liveSync, onRefreshAnalytics]);
 
-  const fetchUsers = async (tokenOverride?: string | null) => {
-    setLoadingUsers(true);
-    try {
-      const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
-      const headers: HeadersInit = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
-      const res = await fetch('/api/users', { headers });
-      const json = (await res.json()) as { ok: boolean; data?: ManagedUser[]; canManage?: boolean };
-      if (json.ok && json.data) {
-        setUsers(json.data);
-        setCanManage(Boolean(json.canManage));
+  const fetchUsers = useCallback(
+    async (tokenOverride?: string | null) => {
+      setLoadingUsers(true);
+      try {
+        const activeToken = tokenOverride !== undefined ? tokenOverride : authToken;
+        const headers: HeadersInit = activeToken ? { Authorization: `Bearer ${activeToken}` } : {};
+        const res = await fetch('/api/users', { credentials: 'include', headers });
+        const json = (await res.json()) as { ok: boolean; data?: ManagedUser[]; canManage?: boolean };
+        if (json.ok && json.data) {
+          setUsers(json.data);
+          setCanManage(Boolean(json.canManage));
+        }
+      } catch {
+        // ignore offline
+      } finally {
+        setLoadingUsers(false);
       }
-    } catch {
-      // ignore offline
-    } finally {
-      setLoadingUsers(false);
-    }
-  };
+    },
+    [authToken]
+  );
 
   useEffect(() => {
     let active = true;
     const headers: HeadersInit = authToken ? { Authorization: `Bearer ${authToken}` } : {};
-    fetch('/api/users', { headers })
+    fetch('/api/users', { credentials: 'include', headers })
       .then((res) => res.json())
       .then((json: { ok: boolean; data?: ManagedUser[]; canManage?: boolean }) => {
         if (!active) return;
@@ -124,7 +142,59 @@ export function AnalyticsRbacDashboard({
     return () => {
       active = false;
     };
-  }, [authToken]);
+  }, [authToken, sessionUser?.id]);
+
+  // Listen for Akun VZ OIDC popup completion from /auth/callback
+  useEffect(() => {
+    const syncOidcStatus = async () => {
+      try {
+        const res = await fetch('/api/auth/oidc/status', { credentials: 'include' });
+        const json = (await res.json()) as {
+          ok?: boolean;
+          authenticated?: boolean;
+          user?: AuthSessionUser | null;
+        };
+        if (json.ok && json.authenticated && json.user) {
+          onAuthUpdated(null, json.user);
+          await fetchUsers(null);
+          setRbacMessage(`Berhasil masuk dengan Akun VZ sebagai ${json.user.name}.`);
+        }
+      } catch {
+        // ignore network hiccup
+      } finally {
+        setAuthBusy(false);
+      }
+    };
+
+    const handleMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (popupRef.current && event.source !== popupRef.current) return;
+      const data = event.data as { type?: string; message?: string } | null;
+      if (!data || typeof data.type !== 'string') return;
+
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      popupRef.current = null;
+
+      if (data.type === 'OAUTH_AUTH_SUCCESS') {
+        void syncOidcStatus();
+      } else if (data.type === 'OAUTH_AUTH_ERROR') {
+        setAuthError(data.message || 'Autentikasi Akun VZ dibatalkan atau gagal.');
+        setAuthBusy(false);
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, [fetchUsers, onAuthUpdated]);
 
   const handleAdminAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,26 +238,76 @@ export function AnalyticsRbacDashboard({
     }
   };
 
-  const handleAuth0SsoSignIn = async () => {
+  const handleVzAccountsSignIn = async () => {
     setAuthError('');
+    setRbacMessage('');
     setAuthBusy(true);
     try {
-      const { createAuth0Client } = await import('@auth0/auth0-spa-js');
-      const domain = process.env.NEXT_PUBLIC_AUTH0_DOMAIN || 'accounts.vz.gay';
-      const clientId = process.env.NEXT_PUBLIC_AUTH0_CLIENT_ID || 'PqjsixbM2v5m1x9BWakveyXx8GuXj0Im';
-      const client = await createAuth0Client({
-        domain,
-        clientId,
-        authorizationParams: {
-          redirect_uri: `${window.location.origin}/?section=dashboard`,
-        },
-        cacheLocation: 'memory',
-      });
-      await client.loginWithRedirect();
+      const res = await fetch('/api/auth/oidc/url', { credentials: 'include' });
+      const json = (await res.json()) as { ok?: boolean; url?: string; error?: string };
+      if (!res.ok || !json.ok || !json.url) {
+        setAuthError(json.error || 'Gagal menyiapkan gerbang masuk Akun VZ.');
+        setAuthBusy(false);
+        return;
+      }
+
+      const popup = window.open(
+        json.url,
+        'vz_oidc_popup',
+        'width=560,height=720,scrollbars=yes,resizable=yes'
+      );
+      if (!popup) {
+        setAuthError('Jendela masuk diblokir oleh peramban. Mohon izinkan pop-up untuk tour.vz.gay lalu coba lagi.');
+        setAuthBusy(false);
+        return;
+      }
+
+      popupRef.current = popup;
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+      }
+      pollTimerRef.current = window.setInterval(() => {
+        if (!popupRef.current || popupRef.current.closed) {
+          if (pollTimerRef.current) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          popupRef.current = null;
+          fetch('/api/auth/oidc/status', { credentials: 'include' })
+            .then((r) => r.json())
+            .then((statusJson: { ok?: boolean; authenticated?: boolean; user?: AuthSessionUser | null }) => {
+              if (statusJson.ok && statusJson.authenticated && statusJson.user) {
+                onAuthUpdated(null, statusJson.user);
+                void fetchUsers(null);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => setAuthBusy(false));
+        }
+      }, 500);
     } catch {
-      setAuthError('Gagal membuka gerbang MyAccount (accounts.vz.gay). Pastikan domain callback sudah terdaftar.');
+      setAuthError('Gagal membuka jendela masuk Akun VZ (accounts.vz.gay).');
       setAuthBusy(false);
     }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError('');
+    try {
+      await fetch('/api/auth/oidc/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'X-Requested-With': 'VZ-Tour-Client',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        },
+      });
+    } catch {
+      // still clear local state
+    }
+    onAuthUpdated(null, null);
+    setCanManage(false);
+    setRbacMessage('Sesi Anda telah ditutup.');
   };
 
   const handlePreviewRoleSignIn = async (role: 'editor' | 'contributor' | 'member') => {
@@ -196,6 +316,7 @@ export function AnalyticsRbacDashboard({
     try {
       const res = await fetch('/api/auth', {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'VZ-Tour-Client',
@@ -217,23 +338,26 @@ export function AnalyticsRbacDashboard({
   const handleRoleChange = async (userId: string, nextRole: UserRole) => {
     setRbacError('');
     setRbacMessage('');
-    if (!authToken) {
+    if (!canManage) {
       setRbacError('Silakan masuk sebagai Super Admin terlebih dahulu untuk mengubah peran.');
       return;
     }
 
+    const headers: HeadersInit = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'VZ-Tour-Client',
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
     const res = await fetch('/api/users', {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'VZ-Tour-Client',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers,
       body: JSON.stringify({ userId, role: nextRole }),
     });
     const json = (await res.json()) as { ok: boolean; data?: ManagedUser; error?: string };
     if (!res.ok || !json.ok || !json.data) {
-      setRbacError(json.error ?? 'Perubahan peran ditolak oleh server.');
+      setRbacError(json.error ?? 'Perubahan peran tidak dapat diproses.');
       return;
     }
     setUsers((prev) => prev.map((u) => (u.id === userId ? json.data! : u)));
@@ -243,18 +367,21 @@ export function AnalyticsRbacDashboard({
   const handleStatusChange = async (userId: string, nextStatus: ManagedUser['status']) => {
     setRbacError('');
     setRbacMessage('');
-    if (!authToken) {
-      setRbacError('Autentikasi Super Admin diperlukan.');
+    if (!canManage) {
+      setRbacError('Akses pengelola diperlukan.');
       return;
     }
 
+    const headers: HeadersInit = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'VZ-Tour-Client',
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
     const res = await fetch('/api/users', {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'VZ-Tour-Client',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers,
       body: JSON.stringify({ userId, status: nextStatus }),
     });
     const json = (await res.json()) as { ok: boolean; data?: ManagedUser; error?: string };
@@ -270,18 +397,21 @@ export function AnalyticsRbacDashboard({
     e.preventDefault();
     setRbacError('');
     setRbacMessage('');
-    if (!authToken) {
-      setRbacError('Autentikasi Super Admin diperlukan untuk mengundang anggota.');
+    if (!canManage) {
+      setRbacError('Akses pengelola diperlukan untuk mengundang anggota.');
       return;
     }
 
+    const headers: HeadersInit = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'VZ-Tour-Client',
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
     const res = await fetch('/api/users', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'VZ-Tour-Client',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers,
       body: JSON.stringify({
         name: inviteName.trim(),
         email: inviteEmail.trim(),
@@ -296,7 +426,7 @@ export function AnalyticsRbacDashboard({
     setUsers((prev) => [json.data!, ...prev]);
     setInviteName('');
     setInviteEmail('');
-    setRbacMessage(`Undangan RBAC dikirim ke ${json.data.email} (${ROLE_LABELS[json.data.role]}).`);
+    setRbacMessage(`Undangan dikirim ke ${json.data.email} (${ROLE_LABELS[json.data.role]}).`);
   };
 
   return (
@@ -306,13 +436,13 @@ export function AnalyticsRbacDashboard({
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             {locale === 'id'
-              ? 'Dasbor Analitik Real-Time & Manajemen Peran (RBAC)'
-              : 'Real-Time Analytics Dashboard & Role Management (RBAC)'}
+              ? 'Dasbor Analitik & Kelola Akun VZ Tour'
+              : 'Analytics Dashboard & Account Center'}
           </h1>
           <p className="mt-1.5 max-w-3xl text-sm text-slate-600 dark:text-slate-400">
             {locale === 'id'
-              ? 'Pantau tayangan destinasi, klik mitra pemesanan tiket, kontribusi OpenStreetMap, serta kelola izin akses lintas peran ekosistem VZ Tour.'
-              : 'Monitor live destination views, ticket partner redirects, OpenStreetMap contributions, and manage role-based user access.'}
+              ? 'Pantau tayangan destinasi, klik mitra pemesanan tiket, kontribusi OpenStreetMap, serta kelola profil Akun VZ, pembayaran perjalanan, dan peran tim.'
+              : 'Monitor destination views, ticket partner redirects, OpenStreetMap contributions, and manage your VZ Account profile, travel payments, and team roles.'}
           </p>
         </div>
 
@@ -516,53 +646,114 @@ export function AnalyticsRbacDashboard({
         </div>
       </div>
 
-      {/* RBAC User Management Section */}
+      {/* Account, Profile, VZ Pay & Team Permissions Section */}
       <section className="space-y-5 rounded-xl border border-slate-200 bg-white p-6 dark:border-[#242936] dark:bg-[#12151d]">
         <div className="flex flex-col gap-3 border-b border-slate-200 pb-4 md:flex-row md:items-center md:justify-between dark:border-[#242936]">
           <div className="flex items-center gap-2.5">
             <Users className="h-5 w-5 text-blue-600 dark:text-blue-400" />
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                Manajemen Pengguna Berbasis Peran (RBAC)
+                {locale === 'id' ? 'Akun VZ, Profil & Pengelolaan Tim' : 'VZ Account, Profile & Team Roles'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {sessionUser
-                  ? `Masuk sebagai ${sessionUser.name} · Peran aktif: ${ROLE_LABELS[sessionUser.role]}`
-                  : 'Mode baca publik — Autentikasi sebagai Super Admin untuk mengubah peran & mengundang anggota.'}
+                  ? `Masuk sebagai ${sessionUser.name}${sessionUser.vzMail ? ` (${sessionUser.vzMail})` : ''} · Peran aktif: ${ROLE_LABELS[sessionUser.role]}`
+                  : 'Masuk dengan Akun VZ untuk menyimpan rencana perjalanan, ulasan, dan menyinkronkan profil Anda.'}
               </p>
             </div>
           </div>
 
-          {sessionUser && (
-            <button
-              type="button"
-              onClick={() => {
-                onAuthUpdated(null, null);
-                setRbacMessage('Sesi ditutup.');
-              }}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:text-slate-200 dark:hover:bg-[#1c2230] whitespace-nowrap shrink-0"
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={MYACCOUNT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:bg-[#0d1017] dark:text-slate-200 dark:hover:bg-[#1a2030] whitespace-nowrap shrink-0"
             >
-              Keluar Sesi
-            </button>
-          )}
+              <UserCircle2 className="h-3.5 w-3.5 text-blue-500" />
+              {locale === 'id' ? 'Kelola Profil (MyAccount)' : 'Manage Profile (MyAccount)'}
+              <ExternalLink className="h-3 w-3 opacity-70" />
+            </a>
+            <a
+              href={MYACCOUNT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-500/15 dark:text-indigo-300 whitespace-nowrap shrink-0"
+            >
+              <CreditCard className="h-3.5 w-3.5" />
+              {locale === 'id' ? 'Pengaturan Pembayaran (VZ Pay)' : 'Travel Payments (VZ Pay)'}
+              <ExternalLink className="h-3 w-3 opacity-70" />
+            </a>
+            {sessionUser && (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:text-slate-200 dark:hover:bg-[#1c2230] whitespace-nowrap shrink-0"
+              >
+                Keluar Sesi
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Inline Admin Auth / First-Run Claim + SSO Role Switcher */}
+        {/* Akun VZ Sign-In + Admin Claim / Login */}
         {!canManage && (
           <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 lg:grid-cols-2 dark:border-[#242936] dark:bg-[#0d1017]">
-            <form onSubmit={handleAdminAuth} className="space-y-3">
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  {locale === 'id' ? 'Masuk dengan Akun VZ (accounts.vz.gay)' : 'Sign in with VZ Account (accounts.vz.gay)'}
+                </h3>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                {locale === 'id'
+                  ? 'Gunakan satu Akun VZ untuk mengakses rencana perjalanan, destinasi tersimpan, ulasan lama Anda, serta sinkronisasi profil & pembayaran di MyAccount.'
+                  : 'Use one VZ Account to access your itineraries, saved destinations, past reviews, and sync your profile & payments on MyAccount.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={handleVzAccountsSignIn}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                >
+                  {locale === 'id' ? 'Masuk dengan Akun VZ' : 'Sign in with VZ Account'}
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {locale === 'id' ? 'atau pratinjau peran:' : 'or preview role:'}
+                </span>
+                {(['editor', 'contributor', 'member'] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => handlePreviewRoleSignIn(r)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:bg-[#12151d] dark:text-slate-200 dark:hover:bg-[#1a2030]"
+                  >
+                    {ROLE_LABELS[r]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <form
+              onSubmit={handleAdminAuth}
+              className="space-y-3 border-t border-slate-200 pt-3 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0 dark:border-[#242936]"
+            >
               <div className="flex items-center gap-2">
                 <KeyRound className="h-4 w-4 text-blue-500" />
                 <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
                   {needsAdminClaim
-                    ? 'Pengaturan Pertama: Klaim Akses Super Admin'
-                    : 'Masuk Super Admin (Verifikasi Server)'}
+                    ? 'Pengaturan Pertama: Klaim Akses Pengelola'
+                    : 'Masuk Pengelola Utama'}
                 </h3>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 {needsAdminClaim
-                  ? 'Tetapkan sandi Super Admin pertama Anda (disimpan terenkripsi scrypt di memori server; variabel VZ_TOUR_ADMIN_PASSCODE dapat disetel saat produksi).'
-                  : 'Masukkan sandi Super Admin untuk membuka kontrol penuh perubahan peran dan undangan pengguna.'}
+                  ? 'Tetapkan sandi pengelola pertama untuk membuka kendali penuh perubahan peran anggota dan undangan tim redaksi.'
+                  : 'Masukkan sandi pengelola untuk membuka kontrol penuh perubahan peran dan undangan pengguna.'}
               </p>
               <div className="flex gap-2">
                 <input
@@ -570,15 +761,15 @@ export function AnalyticsRbacDashboard({
                   value={adminPasscode}
                   onChange={(e) => setAdminPasscode(e.target.value)}
                   placeholder="Minimal 8 karakter..."
-                  aria-label="Sandi Super Admin"
+                  aria-label="Sandi Pengelola"
                   className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-blue-500 focus:outline-none dark:border-[#2a3142] dark:bg-[#12151d] dark:text-white"
                 />
                 <button
                   type="submit"
                   disabled={authBusy}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap shrink-0"
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap shrink-0"
                 >
-                  {needsAdminClaim ? 'Klaim Admin' : 'Masuk Admin'}
+                  {needsAdminClaim ? 'Klaim Akses' : 'Masuk'}
                 </button>
               </div>
               {authError && (
@@ -587,50 +778,16 @@ export function AnalyticsRbacDashboard({
                 </p>
               )}
             </form>
-
-            <div className="space-y-3 border-t border-slate-200 pt-3 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0 dark:border-[#242936]">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-indigo-500" />
-                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
-                  MyAccount SSO (accounts.vz.gay) &amp; Uji Peran RBAC
-                </h3>
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Masuk menggunakan akun tunggal ekosistem vz.gay (verifikasi JWKS server) atau uji sudut pandang peran non-admin.
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={handleAuth0SsoSignIn}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  Masuk MyAccount SSO
-                  <ExternalLink className="h-3 w-3" />
-                </button>
-                {(['editor', 'contributor', 'member'] as const).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    disabled={authBusy}
-                    onClick={() => handlePreviewRoleSignIn(r)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2a3142] dark:bg-[#12151d] dark:text-slate-200 dark:hover:bg-[#1a2030]"
-                  >
-                    {ROLE_LABELS[r]}
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         )}
 
-        {/* RBAC Permission Matrix Summary */}
+        {/* Role Permission Summary */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            { role: 'Super Admin', perms: 'Kelola peran RBAC · Moderasi peta · Terbit editorial · Analitik penuh' },
+            { role: 'Super Admin', perms: 'Kelola peran tim · Moderasi peta · Terbit editorial · Analitik penuh' },
             { role: 'Editor Redaksi', perms: 'Terbit artikel editorial · Moderasi kontribusi OSM · Analitik' },
-            { role: 'Kontributor UGC', perms: 'Tulis artikel UGC · Tambah lokasi OSM upstream · Baca analitik ringkas' },
-            { role: 'Anggota', perms: 'Jelajah peta & tiket · Kirim catatan lapangan UGC' },
+            { role: 'Kontributor UGC', perms: 'Tulis artikel UGC · Tambah lokasi OSM · Baca analitik ringkas' },
+            { role: 'Anggota', perms: 'Jelajah peta & tiket · Simpan destinasi · Kirim catatan lapangan' },
           ].map((item) => (
             <div
               key={item.role}
@@ -665,8 +822,8 @@ export function AnalyticsRbacDashboard({
             <thead>
               <tr className="border-b border-slate-200 text-slate-500 dark:border-[#242936] dark:text-slate-400">
                 <th className="py-2.5 pr-4 font-medium">Pengguna</th>
-                <th className="py-2.5 pr-4 font-medium">SSO</th>
-                <th className="py-2.5 pr-4 font-medium">Peran (RBAC)</th>
+                <th className="py-2.5 pr-4 font-medium">Akun</th>
+                <th className="py-2.5 pr-4 font-medium">Peran</th>
                 <th className="py-2.5 pr-4 font-medium">Status</th>
                 <th className="py-2.5 text-right font-medium">Kontribusi (Artikel / OSM)</th>
               </tr>
@@ -685,7 +842,9 @@ export function AnalyticsRbacDashboard({
                       <p className="font-semibold text-slate-900 dark:text-white">{u.name}</p>
                       <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">{u.email}</p>
                     </td>
-                    <td className="py-3 pr-4 font-mono text-slate-600 dark:text-slate-300">{u.ssoProvider}</td>
+                    <td className="py-3 pr-4 text-slate-600 dark:text-slate-300">
+                      {PROVIDER_LABELS[u.ssoProvider] ?? 'Akun VZ'}
+                    </td>
                     <td className="py-3 pr-4">
                       {canManage ? (
                         <select

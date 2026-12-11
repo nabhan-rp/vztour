@@ -119,7 +119,10 @@ export type UserRole = 'super_admin' | 'editor' | 'contributor' | 'member';
 
 export interface ManagedUser {
   id: string;
+  vzSub?: string;
+  legacyAuth0Sub?: string;
   auth0Sub?: string;
+  vzMail?: string;
   name: string;
   email: string;
   handle: string;
@@ -128,7 +131,27 @@ export interface ManagedUser {
   articlesCount: number;
   mapContributionsCount: number;
   lastActiveAt: string;
-  ssoProvider: 'vz-sso' | 'google' | 'local';
+  ssoProvider: 'vz-accounts' | 'vz-sso' | 'google' | 'local';
+}
+
+export interface UserTourSummaryHighlight {
+  label: string;
+  labelId: string;
+  labelEn: string;
+  value: string;
+}
+
+export interface UserTourSummaryPayload {
+  ok: true;
+  serviceId: 'vztour';
+  status: 'active';
+  hasActivity: boolean;
+  headline: string;
+  summaryId: string;
+  summaryEn: string;
+  itemCount: number;
+  lastActivityAt: string | null;
+  highlights: UserTourSummaryHighlight[];
 }
 
 export type AnalyticsEventType =

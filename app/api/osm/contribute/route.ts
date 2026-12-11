@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
   checkApiRateLimit,
+  OIDC_SESSION_COOKIE_NAME,
   validateApiRequestSecurity,
   VZ_CLIENT_HEADER_NAME,
-} from '@/lib/auth0-config';
+} from '@/lib/vz-oidc';
 import { getCloudflareEnv, isValidMediaObjectKey } from '@/lib/d1-router';
 import {
   buildOsmIdEditorUrl,
@@ -80,7 +81,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Payload JSON tidak valid.' }, { status: 400 });
   }
 
-  const actor = await verifyRequestActor(req.headers.get('authorization'));
+  const actor = await verifyRequestActor(
+    req.headers.get('authorization'),
+    undefined,
+    req.cookies.get(OIDC_SESSION_COOKIE_NAME)?.value
+  );
   const rawCategory =
     typeof body.category === 'string' ? (body.category.toLowerCase() as DestinationCategory) : 'alam';
   const category: DestinationCategory = ALLOWED_CATEGORIES.has(rawCategory) ? rawCategory : 'alam';
